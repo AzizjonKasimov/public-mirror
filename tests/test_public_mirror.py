@@ -5,6 +5,7 @@ import zipfile
 import pytest
 from conftest import git
 
+from public_mirror.cli import main
 from public_mirror.scan import has_gps
 from public_mirror.transform import transform
 
@@ -503,3 +504,81 @@ def test_typos_in_settings_are_reported(project, capsys):
     project.config('[paths]\npublik = ["*"]\n')
     assert project.run("check") == 2
     assert "unknown key [paths] publik" in capsys.readouterr().err
+
+
+def folder_settings(project, body: str, folder: str = "site"):
+    """Settings in one folder of the private repo, so only that folder gets a public copy."""
+    project.write(f"{folder}/.public-mirror.toml", f'[public]\nremote = "{project.public.as_posix()}"\n\n{body}')
+    return project.private / folder
+
+
+def test_a_folder_of_a_bigger_repo_publishes_only_that_folder(project, capsys):
+    site = folder_settings(project, '[paths]\npublic = ["*"]\n')
+    project.write("site/README.md", "# Site\n")
+    project.write("site/docs/guide.md", "Guide\n")
+    project.write("notes/private.md", "Never public\n")
+    project.write("README.md", "The bigger repo's own README\n")
+    project.commit()
+
+    assert main(["-C", str(site / "docs"), "publish"]) == 0  # found from a folder below the settings too
+    assert project.public_files() == {"README.md": b"# Site\n", "docs/guide.md": b"Guide\n"}
+    assert "folder site/" in capsys.readouterr().out
+    # Nothing from outside the folder reached the public repo, not even as an object.
+    for path in ("notes/private.md", "README.md"):
+        sha = git(project.private, "rev-parse", f"HEAD:{path}")
+        assert subprocess.run(["git", "cat-file", "-e", sha], cwd=project.public).returncode != 0
+    # The folder's copy keeps refs of its own, and the export never lands anywhere in the bigger repo.
+    assert git(project.private, "for-each-ref", "--format=%(refname)", "refs/public-mirror-folder") == \
+        "refs/public-mirror-folder/site/main"
+    assert main(["-C", str(site), "export", str(project.private / "preview")]) == 2
+
+
+def test_a_folder_reads_includes_and_versions_from_its_own_place(project, tmp_path, capsys):
+    other = tmp_path / "configs"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "rules.md").write_bytes(b"Rule one\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-q", "-m", "Rules")
+    site = folder_settings(project, '[paths]\npublic = ["/README.md"]\nprivate = ["/data/"]\n'
+                                    'public_versions = "public-versions"\n\n'
+                                    '[include]\n"docs/rules.md" = { repo = "../../configs", path = "rules.md" }\n')
+    project.write("site/README.md", "x\n")
+    project.write("site/data/tracker.csv", "id,company,stage\n1,Real Company,offer\n")
+    project.write("site/public-versions/data/tracker.csv", "id,company\n1,Example Corp\n")
+    project.commit()
+    project.write("notes/draft.md", "Uncommitted, outside the folder\n")
+
+    assert main(["-C", str(site), "check"]) == 0
+    out = capsys.readouterr().out
+    assert "public-versions/data/tracker.csv:1  [columns]" in out  # the real file is read inside the folder
+    assert "uncommitted" not in out  # changes elsewhere in the bigger repo are not counted
+
+    project.write("site/new.md", "Uncommitted, inside the folder\n")
+    assert main(["-C", str(site), "publish"]) == 0
+    assert "Note: 1 uncommitted change(s)" in capsys.readouterr().out
+    assert project.public_files() == {
+        "README.md": b"x\n",
+        "data/tracker.csv": b"id,company\n1,Example Corp\n",
+        "docs/rules.md": b"Rule one\n",
+    }
+
+
+def test_pull_applies_public_changes_inside_the_folder(project, tmp_path, capsys):
+    site = folder_settings(project, '[paths]\npublic = ["/README.md"]\n')
+    project.write("site/README.md", "Title\n<!-- private:start -->\nsecret line\n<!-- private:end -->\nBody\n")
+    project.write("README.md", "Title\nBody\n")  # the same text at the top, which must stay as it is
+    project.commit()
+    assert main(["-C", str(site), "publish"]) == 0
+    push_public_change(project, tmp_path, "README.md", b"Title\nBody\nContributed line\n", "Add a line")
+    capsys.readouterr()
+
+    assert main(["-C", str(site), "publish"]) == 1
+    assert main(["-C", str(site), "pull"]) == 0
+    assert (site / "README.md").read_bytes() == (
+        b"Title\n<!-- private:start -->\nsecret line\n<!-- private:end -->\nBody\nContributed line\n")
+    assert (project.private / "README.md").read_bytes() == b"Title\nBody\n"
+    project.commit("Pull the public change")
+
+    assert main(["-C", str(site), "publish"]) == 0
+    assert project.public_files()["README.md"] == b"Title\nBody\nContributed line\n"

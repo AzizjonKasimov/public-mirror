@@ -169,8 +169,8 @@ def _csv_header_changes(repo: Repo, commit: str, stand_ins: dict[str, str]) -> l
     for target, source in stand_ins.items():
         if not target.lower().endswith(".csv") or ":" in source:
             continue
-        real = repo.resolve(f"{commit}:{target}")
-        version = repo.resolve(f"{commit}:{source}")
+        real = repo.resolve(repo.path_ref(commit, target))
+        version = repo.resolve(repo.path_ref(commit, source))
         if real is None or version is None:
             continue
         headers = [_first_line(data) for data in repo.read_blobs([real, version]).values()]

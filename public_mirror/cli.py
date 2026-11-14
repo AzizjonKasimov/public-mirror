@@ -24,12 +24,12 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = _parser().parse_args(argv)
     try:
-        repo = Repo.discover(Path(args.directory))
+        repo = Repo.discover(Path(args.directory), CONFIG_NAME)
         if args.command == "init":
-            path = write_template(repo.path)
+            path = write_template(repo.root)
             print(f"Created {path}. List the public and private paths in it, then run `public-mirror check`.")
             return 0
-        return COMMANDS[args.command](repo, load(repo.path), args)
+        return COMMANDS[args.command](repo, load(repo.root), args)
     except (ConfigError, GitError) as error:
         print(f"public-mirror: {error}", file=sys.stderr)
         return 2
@@ -178,7 +178,8 @@ def _report(repo: Repo, snapshot: Snapshot, verbose: bool) -> None:
     notes = [f"{len(snapshot.stand_ins)} filled from public versions or other repos"] if snapshot.stand_ins else []
     notes += [f"{len(rewritten)} rewritten"] if rewritten else []
     note = f" ({'; '.join(notes)})" if notes else ""
-    print(f"Checked HEAD ({snapshot.commit[:7]}): {_count(len(public), 'public file')}{note}, "
+    folder = f", folder {repo.prefix}/" if repo.prefix else ""
+    print(f"Checked HEAD ({snapshot.commit[:7]}){folder}: {_count(len(public), 'public file')}{note}, "
           f"{len(private)} private, {len(unmatched)} unmatched.")
     if unmatched:
         print("Unmatched files stay private. Add them to [paths] to decide:")

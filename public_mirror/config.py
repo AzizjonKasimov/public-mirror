@@ -1,4 +1,5 @@
-"""Read and check `.public-mirror.toml`, the settings file at the root of the private repo."""
+"""Read and check `.public-mirror.toml`, the settings file at the root of the private repo (or of
+the one folder of it that has a public copy)."""
 
 from __future__ import annotations
 

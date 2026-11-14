@@ -48,13 +48,34 @@ def decode_path(raw: bytes) -> str:
 
 
 class Repo:
-    def __init__(self, path: Path):
-        self.path = path
+    def __init__(self, path: Path, prefix: str = ""):
+        self.path = path  # the top of the git repo; git commands run here
+        # The folder that has the public copy, as a path from the top with forward slashes, or ""
+        # when the copy is of the whole repo. Only files inside it are ever listed.
+        self.prefix = prefix
+
+    @property
+    def root(self) -> Path:
+        """The folder that holds the settings: the top of the repo, or the one folder with a public copy."""
+        return self.path / self.prefix if self.prefix else self.path
 
     @classmethod
-    def discover(cls, start: Path) -> Repo:
-        top = run_git(["rev-parse", "--show-toplevel"], start).stdout.decode("utf-8").strip()
-        return cls(Path(top))
+    def discover(cls, start: Path, marker: str | None = None) -> Repo:
+        """The repo at `start`. With `marker`, the nearest folder from `start` up to the top that
+        holds that file becomes the root, so one folder of a bigger repo can have its own copy."""
+        top = Path(run_git(["rev-parse", "--show-toplevel"], start).stdout.decode("utf-8").strip())
+        prefix = ""
+        if marker:
+            top_dir = top.resolve()
+            here = start.resolve()
+            for folder in (here, *here.parents):
+                if (folder / marker).is_file():
+                    if folder != top_dir:
+                        prefix = folder.relative_to(top_dir).as_posix()
+                    break
+                if folder == top_dir:
+                    break
+        return cls(top, prefix)
 
     def git(self, *args: str, input: bytes | None = None, env: dict[str, str] | None = None) -> bytes:
         return run_git(list(args), self.path, input=input, env=env).stdout
@@ -69,9 +90,19 @@ class Repo:
         proc = self.try_git("rev-parse", "--verify", "--quiet", ref)
         return proc.stdout.decode().strip() if proc.returncode == 0 else None
 
+    def path_ref(self, commit: str, path: str) -> str:
+        """The object name of a file at a commit, for a path inside the root."""
+        return f"{commit}:{self.prefix}/{path}" if self.prefix else f"{commit}:{path}"
+
     def ls_tree(self, commit: str) -> list[TreeEntry]:
+        """Every file under the root at a commit, with paths relative to the root."""
+        tree = commit
+        if self.prefix:
+            tree = self.resolve(f"{commit}:{self.prefix}")
+            if tree is None:
+                raise GitError(f"the folder {self.prefix}/ is not in commit {commit[:7]}; commit it first")
         entries = []
-        for record in self.git("ls-tree", "-r", "-l", "-z", "--full-tree", commit).split(b"\0"):
+        for record in self.git("ls-tree", "-r", "-l", "-z", "--full-tree", tree).split(b"\0"):
             if not record:
                 continue
             meta, path = record.split(b"\t", 1)
@@ -134,4 +165,6 @@ class Repo:
         return commits
 
     def uncommitted_count(self) -> int:
-        return len(self.text("status", "--porcelain").splitlines())
+        """Uncommitted changes under the root; changes elsewhere in a bigger repo do not count."""
+        pathspec = ["--", f":(top,literal){self.prefix}"] if self.prefix else []
+        return len(self.text("status", "--porcelain", *pathspec).splitlines())

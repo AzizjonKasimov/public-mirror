@@ -182,6 +182,22 @@ of that repo, so there is one copy to maintain. Included files go through the sa
 removal, replacements, and scan. A missing repo or file stops the check, and so does a public
 path that already exists in this repo.
 
+## One folder of a bigger repo
+
+The public copy can come from one folder of a bigger private repo, such as a `portfolio/` folder in
+a repo of personal notes. Put `.public-mirror.toml` in that folder and run public-mirror there, or
+anywhere below it. The nearest folder above that holds the settings file is the root of the copy:
+
+- Only files inside that folder are listed, so nothing outside it can be published, whatever the
+  patterns say. The output names the folder: `Checked HEAD (abc1234), folder portfolio/: ...`.
+- Patterns, `public_versions`, `deny_files`, and `[include]` repo paths are relative to that folder,
+  and the public copy's paths are too: `portfolio/README.md` is published as `README.md`.
+- The uncommitted-changes note counts only changes inside the folder, and `pull` applies public
+  changes inside it.
+- Each folder keeps its own record of the public repo, under `refs/public-mirror-folder/`.
+
+Run from the top of the repo, public-mirror looks for the settings file there, as before.
+
 ## Markdown links to private files
 
 In a public Markdown file, a line that links to an unpublished file or folder is dropped from the

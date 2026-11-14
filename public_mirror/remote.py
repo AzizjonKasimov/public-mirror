@@ -18,8 +18,17 @@ TRAILER_LINE = re.compile(rf"^{TRAILER}:\s*\S+\s*$", re.MULTILINE)
 PULLED_REF = "refs/public-mirror/pulled"
 
 
-def tracking_ref(config: Config) -> str:
-    return f"refs/public-mirror/{config.branch}"
+def _namespace(repo: Repo | None) -> str:
+    # A folder's copy keeps its own refs, so two folders of one repo never share state.
+    return f"refs/public-mirror-folder/{repo.prefix}/" if repo is not None and repo.prefix else "refs/public-mirror/"
+
+
+def tracking_ref(config: Config, repo: Repo | None = None) -> str:
+    return f"{_namespace(repo)}{config.branch}"
+
+
+def pulled_ref(repo: Repo) -> str:
+    return f"{_namespace(repo)}pulled" if repo.prefix else PULLED_REF
 
 
 @dataclass
@@ -30,7 +39,7 @@ class PublicState:
 
     def foreign_pending(self, repo: Repo) -> bool:
         """Foreign commits exist and `pull` has not brought them in yet."""
-        return bool(self.foreign) and repo.resolve(PULLED_REF) != self.tip
+        return bool(self.foreign) and repo.resolve(pulled_ref(repo)) != self.tip
 
 
 def require_remote(config: Config) -> str:
@@ -43,8 +52,8 @@ def fetch(repo: Repo, config: Config) -> PublicState:
     remote = require_remote(config)
     if repo.remote_branch(remote, config.branch) is None:
         return PublicState()
-    repo.git("fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{config.branch}:{tracking_ref(config)}")
-    state = PublicState(tip=repo.resolve(tracking_ref(config)))
+    repo.git("fetch", "--quiet", "--no-tags", remote, f"+refs/heads/{config.branch}:{tracking_ref(config, repo)}")
+    state = PublicState(tip=repo.resolve(tracking_ref(config, repo)))
     for sha, message in repo.first_parent_log(state.tip):
         if TRAILER_LINE.search(message):
             state.last_mirror = sha
@@ -58,7 +67,7 @@ def commit_and_push(repo: Repo, config: Config, tree: str, parent: str | None, s
     commit = repo.commit_tree(tree, [parent] if parent else [], body, env=config.author_env())
     # A plain push: if the public branch moved since the fetch, git rejects it instead of overwriting.
     repo.git("push", "--quiet", config.remote, f"{commit}:refs/heads/{config.branch}")
-    repo.git("update-ref", tracking_ref(config), commit)
+    repo.git("update-ref", tracking_ref(config, repo), commit)
     return commit
 
 
@@ -77,10 +86,12 @@ def pull(repo: Repo, state: PublicState, skip: set[str]) -> tuple[bool, str, lis
     output = ""
     conflicts = False
     if patch.strip():
-        proc = repo.try_git("apply", "--3way", "--whitespace=nowarn", input=patch)
+        # The public copy's paths are relative to the root; a folder's copy applies inside that folder.
+        directory = [f"--directory={repo.prefix}"] if repo.prefix else []
+        proc = repo.try_git("apply", "--3way", "--whitespace=nowarn", *directory, input=patch)
         output = (proc.stdout + proc.stderr).decode("utf-8", "replace").strip()
         conflicts = "with conflicts" in output
         if proc.returncode != 0 and not conflicts:
             raise GitError(f"git apply failed: {output}")
-    repo.git("update-ref", PULLED_REF, state.tip)
+    repo.git("update-ref", pulled_ref(repo), state.tip)
     return conflicts, output, skipped

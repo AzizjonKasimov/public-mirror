@@ -184,6 +184,10 @@ def _report(repo: Repo, snapshot: Snapshot, verbose: bool) -> None:
     if unmatched:
         print("Unmatched files stay private. Add them to [paths] to decide:")
         _print_list(unmatched, "public-mirror files --status unmatched")
+    names = snapshot.column_names
+    if verbose and names:
+        print(f"Names from CSV columns: {_count(len(names.terms), 'deny term')} "
+              f"({names.allowed} allowed by deny_columns_allow, {names.too_short} too short to use).")
     if verbose and rewritten:
         print("Rewritten in the public copy:")
         for path in rewritten:

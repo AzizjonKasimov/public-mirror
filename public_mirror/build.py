@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from .classify import PRIVATE, PUBLIC, Classification, classify
 from .config import Config, ConfigError
 from .git import GitError, Repo, run_git
+from .names import ColumnNames
 from .scan import ERROR, WARNING, Finding, Scanner, is_binary, term_regex
 from .transform import Transformed, needs_transform, replace_terms, transform, unpublished_checker
 
@@ -42,6 +43,7 @@ class Snapshot:
     stand_ins: list[str] = field(default_factory=list)  # paths filled from the public-versions folder or an include
     findings: list[Finding] = field(default_factory=list)
     unscanned: list[str] = field(default_factory=list)
+    column_names: ColumnNames | None = None  # the names read from CSV columns, when the settings name any
 
     @property
     def errors(self) -> list[Finding]:
@@ -96,11 +98,16 @@ def build(repo: Repo, config: Config, ref: str = "HEAD") -> Snapshot:
     snapshot = Snapshot(commit, classification, stand_ins=sorted(stand_ins))
     snapshot.findings += [Finding(WARNING, "", None, "pattern", f"{name} pattern {pattern!r} matches no file")
                           for name, pattern in classification.unused]
+    if config.deny_columns:
+        snapshot.column_names = config.column_names
+    snapshot.findings += [Finding(WARNING, "", None, "deny-columns",
+                                  f"deny_columns_allow lists {name!r}, but no deny_columns file holds that name")
+                          for name in config.column_names.unused_allow]
 
     every_path = list(classification.status)
     is_unpublished = (unpublished_checker(every_path, {item.path for item in planned})
                       if config.prune_private_links else None)
-    scanner = Scanner(config.deny, config.allow, config.skip_detectors)
+    scanner = Scanner(config.deny, config.allow, config.skip_detectors, config.column_names.terms)
     replacements = [(term_regex(find), value) for find, value in config.replace.items()]
     limit = int(config.max_file_mb * 1024 * 1024)
     blobs = repo.read_blobs(item.sha for item in planned

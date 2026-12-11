@@ -9,6 +9,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .names import ColumnNames, column_names
 from .scan import DETECTORS
 
 CONFIG_NAME = ".public-mirror.toml"
@@ -20,7 +21,8 @@ SCHEMA: dict[str, dict[str, type | tuple[type, ...]]] = {
     "public": {"remote": str, "branch": str, "message": str, "author": str},
     "paths": {"public": list, "private": list, "public_versions": str},
     "transform": {"private_markers": bool, "prune_private_links": bool, "replace": dict},
-    "scan": {"deny": list, "deny_files": list, "allow": list, "skip_detectors": list, "max_file_mb": (int, float)},
+    "scan": {"deny": list, "deny_files": list, "deny_columns": dict, "deny_columns_allow": list, "allow": list,
+             "skip_detectors": list, "max_file_mb": (int, float)},
 }
 
 TEMPLATE = """\
@@ -76,15 +78,17 @@ class Config:
     replace: dict[str, str] = field(default_factory=dict)
     deny: list[str] = field(default_factory=list)
     deny_files: list[Path] = field(default_factory=list)
+    deny_columns: dict[str, list[str]] = field(default_factory=dict)  # CSV file -> columns whose names are deny terms
+    column_names: ColumnNames = field(default_factory=ColumnNames)  # the names read from those columns
     allow: list[re.Pattern[str]] = field(default_factory=list)
     skip_detectors: set[str] = field(default_factory=set)
     max_file_mb: float = 50
 
     @property
     def always_private(self) -> set[str]:
-        """Repo paths that are never published: this settings file and deny-list files kept in the repo."""
+        """Repo paths that are never published: this settings file, and deny-list and deny-column files kept in the repo."""
         paths = {CONFIG_NAME}
-        for file in self.deny_files:
+        for file in [*self.deny_files, *(_resolve(self.root, name) for name in self.deny_columns)]:
             try:
                 paths.add(file.resolve().relative_to(self.root.resolve()).as_posix())
             except ValueError:
@@ -141,6 +145,12 @@ def load(root: Path) -> Config:
         config.deny += _read_deny_file(file)
     # A replaced term must not survive anywhere, for example inside a Word file, which is not rewritten.
     config.deny += [term.strip() for term in config.replace]
+    config.deny_columns = _deny_columns(scan.get("deny_columns", {}))
+    sources = [(name, _resolve(root, name), columns) for name, columns in config.deny_columns.items()]
+    try:
+        config.column_names = column_names(sources, _strings(scan, "deny_columns_allow"), config.deny)
+    except ValueError as error:
+        raise ConfigError(f"[scan] deny_columns: {error}") from error
     config.allow = [_regex(value) for value in _strings(scan, "allow")]
     config.skip_detectors = set(_strings(scan, "skip_detectors"))
     unknown = config.skip_detectors - DETECTORS.keys()
@@ -204,6 +214,14 @@ def _replacements(table: dict) -> dict[str, str]:
         if not find.strip() or not isinstance(value, str) or "\n" in value:
             raise ConfigError(f"[transform.replace] {find!r}: use a non-empty term and a one-line replacement")
     return dict(table)
+
+
+def _deny_columns(table: dict) -> dict[str, list[str]]:
+    for file, columns in table.items():
+        if not file.strip() or not isinstance(columns, list) or not columns \
+                or not all(isinstance(column, str) and column.strip() for column in columns):
+            raise ConfigError(f'[scan.deny_columns] {file!r} must list its columns, like "{file}" = ["company"]')
+    return {file: [column.strip() for column in columns] for file, columns in table.items()}
 
 
 def _regex(value: str) -> re.Pattern[str]:

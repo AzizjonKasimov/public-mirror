@@ -76,7 +76,8 @@ class Finding:
 def mask(value: str) -> str:
     """Enough of a value to recognize it, without printing a private value in full."""
     value = " ".join(value.split())
-    return f'"{value[:2]}..." ({len(value)} characters)'
+    shown = 2 if len(value) > 4 else 1  # two characters of a short name, such as a Korean one, are all of it
+    return f'"{value[:shown]}..." ({len(value)} characters)'
 
 
 def term_regex(term: str) -> re.Pattern[str]:
@@ -124,8 +125,12 @@ def is_binary(path: str, data: bytes) -> bool:
 
 
 class Scanner:
-    def __init__(self, deny: list[str], allow: list[re.Pattern[str]], skip: set[str]):
-        self.deny = [(term, term_regex(term)) for term in deny]
+    def __init__(self, deny: list[str], allow: list[re.Pattern[str]], skip: set[str],
+                 names: dict[str, str] | None = None):
+        """`names` maps more deny terms to where each came from, such as "data/clients.csv (company)"."""
+        # (how a finding names the term, the term, its pattern)
+        self.deny = [(f"deny term #{index}", term, term_regex(term)) for index, term in enumerate(deny, 1)]
+        self.deny += [(f"a name from {source}", name, term_regex(name)) for name, source in (names or {}).items()]
         self.allow = allow + DEFAULT_ALLOW
         self.detectors = {name: value for name, value in DETECTORS.items() if name not in skip}
 
@@ -143,9 +148,9 @@ class Scanner:
             hit = hits.setdefault((rule, what), [line, 0])
             hit[1] += 1
 
-        for index, (term, regex) in enumerate(self.deny, 1):
+        for label, term, regex in self.deny:
             for match in regex.finditer(text):
-                add("deny", f"contains deny term #{index}, {mask(term)}", match.start())
+                add("deny", f"contains {label}, {mask(term)}", match.start())
         for rule, (regex, label) in self.detectors.items():
             for match in regex.finditer(text):
                 value = match.group(0)

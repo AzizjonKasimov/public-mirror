@@ -110,9 +110,14 @@ prune_private_links = true  # in Markdown, drop lines that link to unpublished f
 [scan]
 deny = ["Project Falcon", "+82 10 1234 5678"]  # must never be published; case and spacing are ignored
 deny_files = ["~/.config/public-mirror/project-deny.txt"]  # more terms, one per line, kept out of git
+deny_columns_allow = ["Orbit"]  # names from [scan.deny_columns] that may be published anyway
 allow = ['you@example\.dev']    # regular expressions for detector matches that may be published
 skip_detectors = []             # any of: private-key, token, id-number, phone, email, ip-address
 max_file_mb = 50
+
+[scan.deny_columns]
+# Every name in these columns of CSV files is a deny term too; see "Names kept in CSV files" below.
+"data/clients.csv" = ["company"]
 ```
 
 A file is published only when a `public` pattern selects it and no `private` pattern does. Files
@@ -155,6 +160,38 @@ public copy instead: one rule turns "Falcon Corp" into "a logistics client" ever
 - `check -v` lists how many terms each file had replaced. Read the result with
   `export` the first time, because a rule can produce clumsy grammar.
 
+## Names kept in CSV files
+
+A private tracker often already lists every client, company, or contact that must stay private,
+such as the `company` column of `data/clients.csv`. `[scan.deny_columns]` makes every name in such
+a column a deny term, so a new row is covered as soon as it is saved, and the names are never
+copied into the settings:
+
+```toml
+[scan]
+deny_columns_allow = ["Orbit"]
+
+[scan.deny_columns]
+"data/clients.csv" = ["company"]
+"data/contacts.csv" = ["company", "agency"]
+```
+
+- The files are read from disk at every check and publish, whether their latest rows are
+  committed or not. A missing file or column stops the check. The files themselves are never
+  published; a public version of one still is, and its made-up rows are scanned for the real names.
+- A cell can hold more than one name: each part between slashes and parentheses counts, so
+  `Falcon Robotics / 팔콘로보틱스` and `Quill (퀼라)` give two names each. Korean company forms such
+  as `(주)` and `주식회사` are dropped. An English one such as `Inc.`, `Ltd`, or `Corp.` adds the
+  name without it, and the full name stays: `Orbit Corp.` gives `Orbit Corp` and `Orbit`.
+- Names match the way deny terms do. A name with fewer than two letters or digits, such as `-` or
+  `X`, is skipped, because it would match almost everywhere.
+- `deny_columns_allow` lists names that may be published, because they are public for another
+  reason: a company whose product the public files name, or a name that is also a common word.
+  Each entry is one whole name, with case ignored, so allowing `Orbit` does not allow
+  `Orbit Corp`. An entry that no file holds is reported as a warning.
+- A finding names the file and the column: `contains a name from data/clients.csv (company),
+  "Fa..." (15 characters)`. `check -v` counts the names, and how many were allowed or too short.
+
 ## Example files for private files
 
 Leaving a private file out can hide how the project works. A tracker such as `data/leads.csv`
@@ -190,8 +227,9 @@ anywhere below it. The nearest folder above that holds the settings file is the 
 
 - Only files inside that folder are listed, so nothing outside it can be published, whatever the
   patterns say. The output names the folder: `Checked HEAD (abc1234), folder portfolio/: ...`.
-- Patterns, `public_versions`, `deny_files`, and `[include]` repo paths are relative to that folder,
-  and the public copy's paths are too: `portfolio/README.md` is published as `README.md`.
+- Patterns, `public_versions`, `deny_files`, `deny_columns`, and `[include]` repo paths are relative
+  to that folder, and the public copy's paths are too: `portfolio/README.md` is published as
+  `README.md`.
 - The uncommitted-changes note counts only changes inside the folder, and `pull` applies public
   changes inside it.
 - Each folder keeps its own record of the public repo, under `refs/public-mirror-folder/`.
@@ -209,7 +247,8 @@ dropped line, and `prune_private_links = false` turns this off.
 
 The scan reads every file of the public copy, after the private lines are removed:
 
-- **Deny terms:** the `deny` list, the `deny_files` lists, and every `replace` term. Matching
+- **Deny terms:** the `deny` list, the `deny_files` lists, every `replace` term, and every name in
+  the `deny_columns` of CSV files (see [Names kept in CSV files](#names-kept-in-csv-files)). Matching
   ignores case and treats any run of spaces and line breaks as one space. A term that starts or
   ends with an English letter or a digit matches only as a whole word on that side, so `Storm`
   does not match `brainstorm`. Korean and other scripts match anywhere, because Korean attaches
@@ -232,11 +271,11 @@ The scan reads every file of the public copy, after the private lines are remove
 - **Photos:** JPEG and PNG files that store a GPS location are blocked.
 - **Size:** files over `max_file_mb` are blocked.
 
-The report masks what it finds (`"+8..." (16 characters)`) and gives the file and line, so
-private values do not end up in logs.
+The report masks what it finds (`"+8..." (16 characters)`; a value of four characters or fewer
+shows only its first) and gives the file and line, so private values do not end up in logs.
 
 The scan finds patterns, not meaning. A colleague's name or a client mentioned in a sentence
-passes unless it is a deny or replace term. Images and scanned PDFs cannot be read at all: `check -v` lists
+passes unless it is a deny or replace term, or a name in `deny_columns`. Images and scanned PDFs cannot be read at all: `check -v` lists
 them, and you should look at each one before its first publish.
 
 ## Changes made in the public repo

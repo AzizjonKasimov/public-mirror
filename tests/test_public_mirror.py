@@ -6,6 +6,7 @@ import pytest
 from conftest import git
 
 from public_mirror.cli import main
+from public_mirror.names import names_in_cell
 from public_mirror.scan import has_gps
 from public_mirror.transform import transform
 
@@ -402,6 +403,84 @@ def test_csv_versions_must_keep_the_real_columns(project, capsys):
     assert "public-versions/data/tracker.csv:1  [columns]" in capsys.readouterr().out
 
 
+TRACKER = ('id,company,agency,notes\n'
+           '1,"Falcon Robotics / 팔콘로보틱스",,applied\n'
+           '2,Quill (퀼라),"Nimbus Co., Ltd.",\n'
+           '3,Orbit Corp.,-,\n'
+           '4,(주)가람소프트,X,\n')
+TRACKER_COLUMNS = '[scan.deny_columns]\n"data/tracker.csv" = ["company", "agency"]\n'
+
+
+def test_a_cell_can_hold_several_names():
+    assert names_in_cell("Falcon Robotics / 팔콘로보틱스") == ["Falcon Robotics", "팔콘로보틱스"]
+    assert names_in_cell("Quill (퀼라)") == ["Quill", "퀼라"]
+    assert names_in_cell("Maple ((주)메이플)") == ["Maple", "메이플"]
+    for korean in ("(주)가람소프트", "가람소프트(주)", "주식회사 가람소프트", "㈜가람소프트"):
+        assert names_in_cell(korean) == ["가람소프트"]
+    # An English company form adds the short name and keeps the full one.
+    assert names_in_cell("Orbit Corp.") == ["Orbit Corp", "Orbit"]
+    assert names_in_cell("Nimbus Co., Ltd.") == ["Nimbus Co., Ltd", "Nimbus"]
+    assert names_in_cell("Lark, Inc. / 라크") == ["Lark, Inc", "Lark", "라크"]
+    assert names_in_cell(" - ") == []
+
+
+def test_deny_columns_block_every_name_in_a_csv_column(project, capsys):
+    project.config('[paths]\npublic = ["*.md"]\n\n[scan]\ndeny_columns_allow = ["orbit", "Unused Name"]\n\n'
+                   + TRACKER_COLUMNS)
+    project.write("data/tracker.csv", TRACKER)
+    project.write("a.md", "The FALCON\nrobotics resume was the first.\n")  # across a line break, in another case
+    project.write("b.md", "퀼라에 지원했다\n")  # Korean particles attach to the name
+    project.write("c.md", "Nimbus sent the offer.\n")  # the company form is dropped
+    project.write("d.md", "Orbit is an allowed word.\nOrbit Corp is not.\n")
+    project.write("e.md", "가람소프트 면접\n")
+    project.write("f.md", "X marks the spot - twice.\n")  # names too short to use
+    project.commit()
+
+    assert project.run("check", "-v") == 1
+    out = capsys.readouterr().out
+    assert 'a.md:1  [deny] contains a name from data/tracker.csv (company), "Fa..." (15 characters)' in out
+    assert 'b.md:1  [deny] contains a name from data/tracker.csv (company), "퀼..." (2 characters)' in out
+    assert "퀼라" not in out  # a short name is not printed whole
+    assert "c.md:1  [deny] contains a name from data/tracker.csv (agency)" in out
+    assert "d.md:2  [deny]" in out and "d.md:1" not in out  # allowing Orbit does not allow Orbit Corp
+    assert "e.md:1  [deny]" in out
+    assert "f.md" not in out
+    assert "deny_columns_allow lists 'Unused Name', but no deny_columns file holds that name" in out
+    assert "Names from CSV columns: 8 deny terms (1 allowed by deny_columns_allow, 1 too short to use)." in out
+
+
+def test_deny_column_files_stay_private_and_their_examples_are_scanned(project, capsys):
+    project.config('[paths]\npublic = ["*"]\npublic_versions = "examples"\n\n' + TRACKER_COLUMNS)
+    project.write("data/tracker.csv", TRACKER)
+    project.write("examples/data/tracker.csv", "id,company,agency,notes\n1,Example Labs,,\n")
+    project.write("a.md", "Nothing private here.\n")
+    project.commit()
+
+    assert project.run("publish") == 0
+    assert project.public_files() == {"a.md": b"Nothing private here.\n",
+                                      "data/tracker.csv": b"id,company,agency,notes\n1,Example Labs,,\n"}
+
+    project.write("examples/data/tracker.csv", "id,company,agency,notes\n1,Quill,,\n")  # a real name slipped in
+    project.commit()
+    assert project.run("check") == 1
+    assert "data/tracker.csv:2  [deny] contains a name from data/tracker.csv (company)" in capsys.readouterr().out
+
+
+def test_deny_columns_must_name_real_files_and_columns(project, capsys):
+    project.write("a.md", "x\n")
+    project.write("data/tracker.csv", TRACKER)
+    project.commit()
+    for settings, message in [
+        ('[scan.deny_columns]\n"data/missing.csv" = ["company"]\n', "missing.csv does not exist"),
+        ('[scan.deny_columns]\n"data/tracker.csv" = ["compnay"]\n', "has no column 'compnay'"),
+        ('[scan.deny_columns]\n"data/tracker.csv" = "company"\n', "must list its columns"),
+        ('[scan]\ndeny_columns = ["data/tracker.csv"]\n', "[scan] deny_columns has the wrong type"),
+    ]:
+        project.config(f'[paths]\npublic = ["*.md"]\n\n{settings}')
+        assert project.run("check") == 2
+        assert message in capsys.readouterr().err
+
+
 def test_include_publishes_committed_files_from_another_repo(project, tmp_path, capsys):
     other = tmp_path / "configs"
     other.mkdir()
@@ -542,7 +621,9 @@ def test_a_folder_reads_includes_and_versions_from_its_own_place(project, tmp_pa
     git(other, "commit", "-q", "-m", "Rules")
     site = folder_settings(project, '[paths]\npublic = ["/README.md"]\nprivate = ["/data/"]\n'
                                     'public_versions = "public-versions"\n\n'
-                                    '[include]\n"docs/rules.md" = { repo = "../../configs", path = "rules.md" }\n')
+                                    '[include]\n"docs/rules.md" = { repo = "../../configs", path = "rules.md" }\n\n'
+                                    # Read from site/data/: from the top of the repo, the file would be missing.
+                                    '[scan.deny_columns]\n"data/tracker.csv" = ["company"]\n')
     project.write("site/README.md", "x\n")
     project.write("site/data/tracker.csv", "id,company,stage\n1,Real Company,offer\n")
     project.write("site/public-versions/data/tracker.csv", "id,company\n1,Example Corp\n")
